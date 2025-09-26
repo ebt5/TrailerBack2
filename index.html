@@ -1,0 +1,418 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Trailer Backing Simulator</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.4.2/p5.min.js"></script>
+  <style>
+    #resetButton {
+      font-size: 18px;
+      padding: 8px 16px;
+      background-color: #4CAF50;
+      color: white;
+      border: none;
+      border-radius: 4px;
+      cursor: pointer;
+    }
+    #resetButton:hover {
+      background-color: #45a049;
+    }
+  </style>
+</head>
+<body>
+<script>
+const WIDTH = 800;
+const HEIGHT = 600;
+const MAX_STEER = 45; // max steering angle degrees
+const STEER_RATE = 100; // degrees per second
+const MOVE_SPEED = 100; // units per second
+const LINE_Y = 540; // y-coordinate of dashed line near the end
+const TOLERANCE = 5; // Tolerance for line crossing detection
+let vehicle;
+let resetButton;
+let obstacles;
+let hasWon = false;
+let timerStarted = false;
+let startTime = 0;
+let finalTime = 0;
+let gameOver = false;
+let collisionOccurred = false;
+function setup() {
+  createCanvas(WIDTH, HEIGHT);
+  vehicle = new TrailerTruck(450, 50, -90, -90);
+  // Create reset button
+  resetButton = createButton('Reset');
+  resetButton.position(WIDTH - 90, 10);
+  resetButton.id('resetButton');
+  resetButton.mousePressed(resetGame);
+  // Define obstacles: barriers forming a corridor with narrowed top, left top bar shifted 10 pixels left
+  obstacles = [
+    {x: 300, y: 350, w: 10, h: 200}, // Left bottom (unchanged)
+    {x: 450, y: 350, w: 10, h: 200}, // Right bottom (unchanged)
+    {x: 380, y: 100, w: 10, h: 250}, // Left top (moved 10 left from 390)
+    {x: 490, y: 100, w: 10, h: 250}  // Right top (unchanged)
+  ];
+}
+function resetGame() {
+  vehicle = new TrailerTruck(450, 50, -90, -90);
+  hasWon = false;
+  timerStarted = false;
+  startTime = 0;
+  finalTime = 0;
+  gameOver = false;
+  collisionOccurred = false;
+}
+class TrailerTruck {
+  constructor(x, y, theta0 = 0, theta1 = 0) {
+    this.x = x; // position of truck's rear axle / hitch
+    this.y = y;
+    this.theta0 = theta0; // truck angle in degrees
+    this.theta1 = theta1; // trailer angle in degrees
+    this.phi = 0; // steering angle in degrees
+    this.speed = 0; // speed
+    this.L = 50; // truck wheelbase
+    this.d = 100; // hitch to trailer axle
+    this.truckWidth = 30;
+    this.trailerWidth = 40;
+    this.wheelHalfLength = 5;
+  }
+  step(dt) {
+    let theta0Rad = radians(this.theta0);
+    let theta1Rad = radians(this.theta1);
+    let phiRad = radians(this.phi);
+    let s = this.speed;
+
+    // Calculate angle increments
+    let dtheta0 = degrees((s / this.L) * tan(phiRad)) * dt;
+    let dtheta1 = degrees((s / this.d) * sin(theta0Rad - theta1Rad)) * dt;
+
+    // Propose new angles
+    let new_theta0 = this.theta0 + dtheta0;
+    let new_theta1 = this.theta1 + dtheta1;
+
+    // Constrain the relative angle to [-90, 90] degrees
+    let rel_angle = new_theta0 - new_theta1;
+    if (abs(rel_angle) > 90) {
+      if (rel_angle > 0) {
+        new_theta1 = new_theta0 - 90; // Limit to 90 degrees clockwise
+      } else {
+        new_theta1 = new_theta0 + 90; // Limit to 90 degrees counterclockwise
+      }
+    }
+
+    // Update theta0 and theta1 with constrained values
+    this.theta0 = new_theta0;
+    this.theta1 = new_theta1;
+
+    // Update position using the constrained angles
+    let new_theta0_rad = radians(this.theta0);
+    let newX = this.x + s * cos(new_theta0_rad) * dt;
+    let newY = this.y + s * sin(new_theta0_rad) * dt;
+
+    // Temporarily update position to check collision
+    let oldX = this.x;
+    let oldY = this.y;
+    this.x = newX;
+    this.y = newY;
+
+    // Check collision with truck and trailer
+    if (checkCollision(this)) {
+      // Revert position if collision occurs
+      this.x = oldX;
+      this.y = oldY;
+    }
+
+    // Keep vehicle within canvas bounds
+    this.x = constrain(this.x, 0, WIDTH);
+    this.y = constrain(this.y, 0, HEIGHT);
+  }
+  frontAxleXY() {
+    let theta0Rad = radians(this.theta0);
+    let fx = this.x + this.L * cos(theta0Rad);
+    let fy = this.y + this.L * sin(theta0Rad);
+    return [fx, fy];
+  }
+  trailerAxleXY() {
+    let theta1Rad = radians(this.theta1);
+    let tx = this.x - this.d * cos(theta1Rad);
+    let ty = this.y - this.d * sin(theta1Rad);
+    return [tx, ty];
+  }
+  getTruckCorners() {
+    let hitchX = this.x;
+    let hitchY = this.y;
+    let theta0Rad = radians(this.theta0);
+    let perpRad = theta0Rad + PI / 2;
+    let hw = this.truckWidth / 2;
+    let frontAxleX = hitchX + this.L * cos(theta0Rad);
+    let frontAxleY = hitchY + this.L * sin(theta0Rad);
+    return [
+      [hitchX + hw * cos(perpRad), hitchY + hw * sin(perpRad)], // left rear
+      [hitchX - hw * cos(perpRad), hitchY - hw * sin(perpRad)], // right rear
+      [frontAxleX + hw * cos(perpRad), frontAxleY + hw * sin(perpRad)], // left front
+      [frontAxleX - hw * cos(perpRad), frontAxleY - hw * sin(perpRad)] // right front
+    ];
+  }
+  getTrailerCorners() {
+    let [tax, tay] = this.trailerAxleXY();
+    let tPerpRad = radians(this.theta1) + PI / 2;
+    let thw = this.trailerWidth / 2;
+    let hitchX = this.x;
+    let hitchY = this.y;
+    return [
+      [hitchX + thw * cos(tPerpRad), hitchY + thw * sin(tPerpRad)], // left front
+      [hitchX - thw * cos(tPerpRad), hitchY - thw * sin(tPerpRad)], // right front
+      [tax + thw * cos(tPerpRad), tay + thw * sin(tPerpRad)], // left rear
+      [tax - thw * cos(tPerpRad), tay - thw * sin(tPerpRad)] // right rear
+    ];
+  }
+}
+function toScreen(worldX, worldY) {
+  return [worldX, worldY]; // No camera offset for static environment
+}
+function drawVehicle(vehicle) {
+  let hitchX = vehicle.x;
+  let hitchY = vehicle.y;
+  let theta0Rad = radians(vehicle.theta0);
+  let perpRad = theta0Rad + PI / 2;
+  // Truck front axle position
+  let frontAxleX = hitchX + vehicle.L * cos(theta0Rad);
+  let frontAxleY = hitchY + vehicle.L * sin(theta0Rad);
+  // Truck half width
+  let hw = vehicle.truckWidth / 2;
+  // Truck corners
+  let lr = [hitchX + hw * cos(perpRad), hitchY + hw * sin(perpRad)]; // left rear
+  let rr = [hitchX - hw * cos(perpRad), hitchY - hw * sin(perpRad)]; // right rear
+  let lf = [frontAxleX + hw * cos(perpRad), frontAxleY + hw * sin(perpRad)]; // left front
+  let rf = [frontAxleX - hw * cos(perpRad), frontAxleY - hw * sin(perpRad)]; // right front
+  // Draw truck outline
+  stroke(0);
+  strokeWeight(2);
+  noFill();
+  beginShape();
+  for (let p of [lr, lf, rf, rr]) {
+    let [sx, sy] = toScreen(p[0], p[1]);
+    vertex(sx, sy);
+  }
+  endShape(CLOSE);
+  // Front wheels direction
+  let wheelDirRad = theta0Rad + radians(vehicle.phi);
+  // Front left wheel
+  let flCenter = lf;
+  let flStart = [
+    flCenter[0] - vehicle.wheelHalfLength * cos(wheelDirRad),
+    flCenter[1] - vehicle.wheelHalfLength * sin(wheelDirRad)
+  ];
+  let flEnd = [
+    flCenter[0] + vehicle.wheelHalfLength * cos(wheelDirRad),
+    flCenter[1] + vehicle.wheelHalfLength * sin(wheelDirRad)
+  ];
+  stroke(255, 0, 0);
+  strokeWeight(3);
+  let [flStartX, flStartY] = toScreen(flStart[0], flStart[1]);
+  let [flEndX, flEndY] = toScreen(flEnd[0], flEnd[1]);
+  line(flStartX, flStartY, flEndX, flEndY);
+  // Front right wheel
+  let frCenter = rf;
+  let frStart = [
+    frCenter[0] - vehicle.wheelHalfLength * cos(wheelDirRad),
+    frCenter[1] - vehicle.wheelHalfLength * sin(wheelDirRad)
+  ];
+  let frEnd = [
+    frCenter[0] + vehicle.wheelHalfLength * cos(wheelDirRad),
+    frCenter[1] + vehicle.wheelHalfLength * sin(wheelDirRad)
+  ];
+  let [frStartX, frStartY] = toScreen(frStart[0], frStart[1]);
+  let [frEndX, frEndY] = toScreen(frEnd[0], frEnd[1]);
+  line(frStartX, frStartY, frEndX, frEndY);
+  // Rear wheels (fixed to theta0)
+  let rlCenter = lr;
+  let rlStart = [
+    rlCenter[0] - vehicle.wheelHalfLength * cos(theta0Rad),
+    rlCenter[1] - vehicle.wheelHalfLength * sin(theta0Rad)
+  ];
+  let rlEnd = [
+    rlCenter[0] + vehicle.wheelHalfLength * cos(theta0Rad),
+    rlCenter[1] + vehicle.wheelHalfLength * sin(theta0Rad)
+  ];
+  stroke(0, 0, 255);
+  let [rlStartX, rlStartY] = toScreen(rlStart[0], rlStart[1]);
+  let [rlEndX, rlEndY] = toScreen(rlEnd[0], rlEnd[1]);
+  line(rlStartX, rlStartY, rlEndX, rlEndY);
+  let rrCenter = rr;
+  let rrStart = [
+    rrCenter[0] - vehicle.wheelHalfLength * cos(theta0Rad),
+    rrCenter[1] - vehicle.wheelHalfLength * sin(theta0Rad)
+  ];
+  let rrEnd = [
+    rrCenter[0] + vehicle.wheelHalfLength * cos(theta0Rad),
+    rrCenter[1] + vehicle.wheelHalfLength * sin(theta0Rad)
+  ];
+  let [rrStartX, rrStartY] = toScreen(rrStart[0], rrStart[1]);
+  let [rrEndX, rrEndY] = toScreen(rrEnd[0], rrEnd[1]);
+  line(rrStartX, rrStartY, rrEndX, rrEndY);
+  // Trailer
+  let [tax, tay] = vehicle.trailerAxleXY();
+  let tPerpRad = radians(vehicle.theta1) + PI / 2;
+  let thw = vehicle.trailerWidth / 2;
+  // Trailer corners
+  let tlf = [hitchX + thw * cos(tPerpRad), hitchY + thw * sin(tPerpRad)];
+  let trf = [hitchX - thw * cos(tPerpRad), hitchY - thw * sin(tPerpRad)];
+  let tlr = [tax + thw * cos(tPerpRad), tay + thw * sin(tPerpRad)];
+  let trr = [tax - thw * cos(tPerpRad), tay - thw * sin(tPerpRad)];
+  // Draw trailer outline
+  stroke(0);
+  strokeWeight(2);
+  noFill();
+  beginShape();
+  for (let p of [tlf, tlr, trr, trf]) {
+    let [sx, sy] = toScreen(p[0], p[1]);
+    vertex(sx, sy);
+  }
+  endShape(CLOSE);
+  // Trailer wheels
+  let theta1Rad = radians(vehicle.theta1);
+  let tlStart = [
+    tlr[0] - vehicle.wheelHalfLength * cos(theta1Rad),
+    tlr[1] - vehicle.wheelHalfLength * sin(theta1Rad)
+  ];
+  let tlEnd = [
+    tlr[0] + vehicle.wheelHalfLength * cos(theta1Rad),
+    tlr[1] + vehicle.wheelHalfLength * sin(theta1Rad)
+  ];
+  stroke(0, 0, 255);
+  let [tlStartX, tlStartY] = toScreen(tlStart[0], tlStart[1]);
+  let [tlEndX, tlEndY] = toScreen(tlEnd[0], tlEnd[1]);
+  line(tlStartX, tlStartY, tlEndX, tlEndY);
+  let trStart = [
+    trr[0] - vehicle.wheelHalfLength * cos(theta1Rad),
+    trr[1] - vehicle.wheelHalfLength * sin(theta1Rad)
+  ];
+  let trEnd = [
+    trr[0] + vehicle.wheelHalfLength * cos(theta1Rad),
+    trr[1] + vehicle.wheelHalfLength * sin(theta1Rad)
+  ];
+  let [trStartX, trStartY] = toScreen(trStart[0], trStart[1]);
+  let [trEndX, trEndY] = toScreen(trEnd[0], trEnd[1]);
+  line(trStartX, trStartY, trEndX, trEndY);
+  // Display timer
+  textSize(30);
+  textFont('Arial');
+  fill(0);
+  textAlign(LEFT, TOP);
+  if (hasWon || gameOver) {
+    text(`Time: ${finalTime.toFixed(1)} s`, 10, 10);
+  } else if (timerStarted) {
+    let elapsedTime = (millis() - startTime) / 1000;
+    text(`Time: ${elapsedTime.toFixed(1)} s`, 10, 10);
+  } else {
+    text(`Time: 0.0 s`, 10, 10);
+  }
+}
+function drawObstacles() {
+  // Draw green barriers
+  fill(0, 255, 0);
+  noStroke();
+  for (let obs of obstacles) {
+    let [sx, sy] = toScreen(obs.x, obs.y);
+    rect(sx, sy, obs.w, obs.h);
+  }
+  // Draw red dashed line between bottom barriers
+  stroke(255, 0, 0);
+  strokeWeight(2);
+  drawingContext.setLineDash([5, 5]); // Dashed line
+  let [x1, y1] = toScreen(obstacles[0].x + obstacles[0].w, LINE_Y);
+  let [x2, y2] = toScreen(obstacles[1].x, LINE_Y);
+  line(x1, y1, x2, y2);
+  drawingContext.setLineDash([]); // Reset to solid line
+}
+function checkCollision(vehicle) {
+  let truckCorners = vehicle.getTruckCorners();
+  let trailerCorners = vehicle.getTrailerCorners();
+  let allCorners = [...truckCorners, ...trailerCorners];
+  for (let obs of obstacles) {
+    for (let corner of allCorners) {
+      let [cx, cy] = corner;
+      if (cx >= obs.x && cx <= obs.x + obs.w && cy >= obs.y && cy <= obs.y + obs.h) {
+        if (!gameOver && !hasWon) {
+          if (timerStarted) {
+            finalTime = (millis() - startTime) / 1000;
+          }
+          gameOver = true;
+          collisionOccurred = true;
+          vehicle.speed = 0; // Stop movement
+        }
+        return true;
+      }
+    }
+  }
+  return false;
+}
+function checkWinCondition(vehicle, prevFrontY) {
+  if (hasWon || gameOver) return;
+  let [frontX, frontY] = vehicle.frontAxleXY();
+  // Check if front axle crosses the line between bottom barriers
+  if ((prevFrontY <= LINE_Y + TOLERANCE && frontY > LINE_Y - TOLERANCE ||
+       prevFrontY >= LINE_Y - TOLERANCE && frontY < LINE_Y + TOLERANCE) &&
+      frontX >= obstacles[0].x + obstacles[0].w && frontX <= obstacles[1].x) {
+    hasWon = true;
+    if (timerStarted) {
+      finalTime = (millis() - startTime) / 1000;
+    }
+    vehicle.speed = 0; // Stop movement
+  }
+}
+function draw() {
+  let dt = deltaTime / 1000;
+  // Store previous positions for win condition
+  let [prevFrontX, prevFrontY] = vehicle.frontAxleXY();
+  // Handle input only if game is not over or won
+  if (!hasWon && !gameOver) {
+    let steerChange = 0;
+    if (keyIsDown(LEFT_ARROW)) {
+      steerChange -= STEER_RATE * dt; // Left arrow steers left (negative phi)
+    }
+    if (keyIsDown(RIGHT_ARROW)) {
+      steerChange += STEER_RATE * dt; // Right arrow steers right (positive phi)
+    }
+    vehicle.phi += steerChange;
+    vehicle.phi = constrain(vehicle.phi, -MAX_STEER, MAX_STEER);
+    vehicle.speed = 0;
+    if (keyIsDown(UP_ARROW)) {
+      vehicle.speed = MOVE_SPEED;
+    }
+    if (keyIsDown(DOWN_ARROW)) {
+      vehicle.speed = -MOVE_SPEED;
+    }
+    // Start timer on first movement
+    if (vehicle.speed !== 0 && !timerStarted) {
+      timerStarted = true;
+      startTime = millis();
+    }
+  }
+  vehicle.step(dt);
+  // Check win condition
+  checkWinCondition(vehicle, prevFrontY);
+  // Draw scene
+  background(200); // Gray background
+  drawObstacles();
+  drawVehicle(vehicle);
+  // Display collision message
+  if (collisionOccurred) {
+    textSize(30);
+    fill(255, 0, 0);
+    textAlign(CENTER, CENTER);
+    text("Collision!", WIDTH / 2, HEIGHT / 2 + 40);
+  }
+  // Draw win message (flashing)
+  if (hasWon) {
+    if (frameCount % 60 < 30) { // Flash every 30 frames (~0.5s at 60fps)
+      textSize(40);
+      fill(0, 255, 0);
+      textAlign(CENTER, CENTER);
+      text("You Win!", WIDTH / 2, HEIGHT / 2 - 40);
+    }
+  }
+}
+</script>
+</body>
+</html>
